@@ -97,6 +97,29 @@ def test_wrong_password_is_manual_not_rerun():
     assert issue.kind == 'repo_open_error' and issue.fix is None and issue.manual['steps']
 
 
+def test_disabled_job_failure_is_info_without_fix():
+    state = base_state(latest_results={'j1': {
+        'a': {'status': 'failed', 'error': 'ssh: connect to host 10.0.0.9 port 22: No route to host'},
+        'b': {'status': 'failed', 'error': 'Fatal: wrong password or no key found'}}})
+    state['jobs']['j1']['schedule_enabled'] = False
+    issues = health.detect(state)
+    assert {i.kind for i in issues} == {'backup_failed', 'repo_open_error'}
+    assert all(i.severity == 'info' and i.fix is None for i in issues)
+    assert health.summarize([{'severity': i.severity} for i in issues])['status'] == 'ok'
+    # a PITR-only database job still counts as active
+    state['jobs']['j1']['pitr_enabled'] = True
+    assert {i.severity for i in health.detect(state)} == {'critical'}
+
+
+def test_inactive_server_is_not_reported():
+    probes = {'ssh:s1': {'data': {'ok': False, 'error': 'No route to host'}, 'checked_at': NOW}}
+    state = base_state(probes=probes)
+    state['servers']['s1']['status'] = 'inactive'
+    assert health.detect(state) == []
+    state['servers']['s1']['status'] = 'active'
+    assert kinds(health.detect(state)) == ['ssh_unreachable']
+
+
 def test_running_job_is_not_flagged():
     state = base_state(latest_results={'j1': {'a': {'status': 'failed', 'error': 'x'}}})
     state['jobs']['j1']['status'] = 'running'

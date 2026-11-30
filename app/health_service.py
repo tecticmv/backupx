@@ -798,7 +798,8 @@ def sweep(ctx=None, resource_type=None, resource_id=None, force_expensive=False)
                 if any((s.get('id') or '') == resource_id for s in state['job_storages'].get(k, []))}
         server_ids = set()
     else:
-        server_ids = set(state['servers'])
+        # Inactive servers (shut down, kept for rollback) aren't SSH-probed by the hourly sweep
+        server_ids = {s for s, srv in state['servers'].items() if health.server_active(srv)}
     servers = [state['servers'][s] for s in server_ids if s in state['servers']]
     work = [('server', s) for s in servers]
     for jid, job in jobs.items():

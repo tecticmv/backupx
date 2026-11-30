@@ -233,12 +233,24 @@ def detect_overdue(state) -> List[Issue]:
     return out
 
 
+def job_active(job) -> bool:
+    """A job that still runs: scheduled or streaming PITR. Disabled jobs keep their snapshots
+    (restore listings, repo checks) but their old failures are info only, never alerts or fixes."""
+    return bool(job.get('schedule_enabled') or job.get('pitr_enabled'))
+
+
+def server_active(server) -> bool:
+    """Servers marked status 'inactive' (e.g. a host shut down but kept for rollback) aren't probed."""
+    return (server or {}).get('status') != 'inactive'
+
+
 def detect_backup_failures(state) -> List[Issue]:
     """Latest result per active storage; a job with any failed storage gets one issue."""
     out = []
     for job_id, job in state['jobs'].items():
         if job.get('status') == 'running':
             continue
+        active = job_active(job)
         storages = state['job_storages'].get(job_id) or []
         latest = state['latest_results'].get(job_id) or {}
         failed, ok, wrong_pw, locked, classes = [], [], [], [], set()
@@ -267,7 +279,7 @@ def detect_backup_failures(state) -> List[Issue]:
             classes.add(classify_error(job.get('progress_message') or ''))
         for st, r in wrong_pw:
             out.append(Issue(
-                'repo_open_error', 'repo_open_error', SEV_CRITICAL,
+                'repo_open_error', 'repo_open_error', SEV_CRITICAL if active else SEV_INFO,
                 f"Can't open the repository on {st.get('name')}",
                 "restic says the password is wrong (no key in the repository matches the job's restic "
                 "password). backupx can't fix this: the job's password or the repository was changed.",
@@ -311,9 +323,10 @@ def detect_backup_failures(state) -> List[Issue]:
             text.append(f"{st.get('name')}: {_short(r.get('error'), 500)}")
         out.append(Issue(
             'backup_failed', 'storage_unreachable' if unreachable else 'backup_failed',
-            SEV_CRITICAL if all_failed else SEV_WARNING, title, explanation,
+            (SEV_CRITICAL if all_failed else SEV_WARNING) if active else SEV_INFO, title,
+            explanation if active else explanation + " The job is disabled, so this is the last run's result only.",
             _job_resource(job_id, job), key=(job_id,), evidence=evidence, evidence_text='\n'.join(text),
-            fix='storage_retry' if unreachable else 'rerun_failed', alert=False))
+            fix=('storage_retry' if unreachable else 'rerun_failed') if active else None, alert=False))
     return out
 
 
@@ -663,7 +676,7 @@ def detect_servers(state) -> List[Issue]:
     used = state.get('servers_in_use') or set()
     for server_id, server in (state.get('servers') or {}).items():
         probe = (state.get('probes') or {}).get(f'ssh:{server_id}')
-        if not probe:
+        if not probe or not server_active(server):
             continue
         data = probe.get('data') or {}
         res = {'type': 'server', 'id': server_id, 'name': server.get('name') or server.get('host'),
